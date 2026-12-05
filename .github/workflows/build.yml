@@ -88,6 +88,11 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             git libssl-dev libelf-dev lz4 xz-utils zip python3
 
+      - name: Integrate NoMount
+        if: steps.check_variant.outputs.should_run == 'true' && matrix.variant == 'ksu'
+        run: |
+          curl -LSs https://githubusercontent.com | bash -
+
       - name: Download & Set up latest LLVM
         if: steps.check_variant.outputs.should_run == 'true'
         env:
@@ -145,8 +150,8 @@ jobs:
           bash ./scripts/config --file out/.config -e THINLTO
 
           if [ "${{ matrix.variant }}" = "ksu" ]; then
-            echo "Enabling KernelSU & KPM (CONFIG_KSU=y, CONFIG_KPM=y)..."
-            bash ./scripts/config --file out/.config -e KSU -e KPM -e DEBUG_KERNEL -e KALLSYMS -e KALLSYMS_ALL
+            echo "Enabling KernelSU, KPM, and NoMount..."
+            bash ./scripts/config --file out/.config -e KSU -e KPM -e NOMOUNT -e DEBUG_KERNEL -e KALLSYMS -e KALLSYMS_ALL
           else
             echo "Disabling KernelSU & KPM (CONFIG_KSU not set)..."
             bash ./scripts/config --file out/.config -d KSU -d KPM
@@ -281,100 +286,3 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-          cache: gradle
-
-      - name: Accept Android Licenses & Setup NDK
-        run: |
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-
-      - name: Grant execute permission
-        run: chmod +x gradlew
-        working-directory: vector-link
-
-      - name: Decode release keystore
-        if: matrix.variant == 'release'
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          fi
-
-      - name: Build ${{ matrix.variant }} APK
-        env:
-          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
-        working-directory: vector-link
-        run: |
-          VARIANT="${{ matrix.variant }}"
-          TASK="assemble${VARIANT^}"
-          ./gradlew "$TASK" --no-daemon --stacktrace
-          mkdir -p apk_output
-          cp app/build/outputs/apk/${VARIANT}/*.apk "apk_output/vector-link-${VARIANT}.apk"
-
-      - name: Upload ${{ matrix.variant }} APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: vector-link-${{ matrix.variant }}
-          path: vector-link/apk_output/*.apk
-          retention-days: 7
-
-  release:
-    name: Package & Release
-    needs: [build, build-vector-link]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    if: |
-      needs.build.result == 'success' &&
-      needs.build-vector-link.result == 'success' &&
-      github.event_name == 'workflow_dispatch' &&
-      inputs.create_release == true
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
-
-      - name: Install Packaging Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zip
-
-      - name: Download All Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: all_artifacts
-
-      - name: Prepare Release Assets
-        run: |
-          mkdir -p release_assets
-          BUILD_DATE=$(date -u +%Y%m%d)
-          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-8)
-
-          # Copy individual zips and only release APK
-          find all_artifacts -name "*.zip" -exec cp {} release_assets/ \;
-          find all_artifacts -name "*release*.apk" -exec cp {} release_assets/ \;
-
-          echo "Final release assets:"
-          ls -la release_assets/
-          echo "TAG_NAME=v${BUILD_DATE}-${SHORT_SHA}" >> $GITHUB_ENV
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: Vector Kernel for POCO X4 Pro 5G (${{ env.TAG_NAME }})
-          draft: false
-          prerelease: false
-          files: release_assets/*
-          body: ""
